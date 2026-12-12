@@ -39,7 +39,10 @@ function newCountry(id,number){
   const rgb=[0,8,4].map(n=>{const k=(n+hue/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1))));});
   return {name:`新国${number}`,color:'#'+rgb.map(c=>c.toString(16).padStart(2,'0')).join(''),rgb:rgb.join(','),symbol:'✧',rebel:true};
 }
-export function seededRandom(seed) { return () => { let t=seed+=0x6D2B79F5;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296; }; }
+export function seededRandom(seed) {
+  const random=()=>{let t=seed+=0x6D2B79F5;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296;};
+  random.getState=()=>seed;return random;
+}
 export class Game {
   constructor({w=10,h=8,humans=1,ai=1,difficulty='normal',seed=1,observerMode='continuous',growthMode='one',ocean=false,terrainMap=null,worldMode='flat',initialSpawns=null,initialRelations=null,secessionMode='repeat',peaceSupport=false,multiFront=false}={}) {
     if(typeof multiFront!=='boolean')throw new Error('多线作战需设置为开启或关闭');

@@ -1,5 +1,6 @@
 import {Game,LEVELS,UNREST_LIMIT,ATTITUDES,columnLabel,playerLimit,formatArmy} from './engine.js';
 import {MapEditor} from './map-editor.js';
+import {createSave,parseSave,MAX_SAVE_BYTES} from './savegame.js';
 const $=id=>document.getElementById(id);
 const formatTime=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t%60)).padStart(2,'0')}`;
 const COUNTRY_VIEWS={
@@ -47,9 +48,10 @@ function setMapView(view){
   mapView=view;const area=$('board').closest('.map-area');area.scrollTop=0;area.scrollLeft=0;updateMapView();
   if(view==='detail'&&selected!==null)tiles[selected].scrollIntoView({block:'nearest',inline:'nearest'});
 }
-function setupGame(){
+function setupGame(restoredGame=null){
   clearToast();
-  game=new Game(currentOptions());selected=null;hovered=null;spectating=game.humans===0;lastController=game.currentHuman;resultShown=false;flashes.clear();lastLog='';lastBattle=null;resolutionAt=0;playbackTime=0;
+  $('saveStatus').textContent='导出保存整局对战，导入后可继续；重开会回到本局开局。';
+  game=restoredGame instanceof Game?restoredGame:new Game(currentOptions());selected=null;hovered=null;spectating=game.automatic;lastController=game.currentHuman??[...game.humanOwners][0]??null;resultShown=false;flashes.clear();lastLog='';lastBattle=null;resolutionAt=0;playbackTime=0;
   lastControlRevision=game.controlRevision;
   $('diplomacyFrom').replaceChildren();
   $('resultDialog').close();$('pauseOverlay').hidden=true;
@@ -108,6 +110,47 @@ function requestReset(fn){
   else{fn();setupGame();}
 }
 function cancelReset(){pendingReset=null;$('confirmDialog').close();game.paused=resetWasPaused;renderSettings();render();}
+let pendingImport=null,importWasPaused=null,readingSave=false;
+function saveView(){return {selected,ratio,spectating,lastController,mapView,outlineEnabled,chartMetric,country:$('diplomacyFrom').value,resultShown};}
+function exportSave(){
+  try{
+    const text=createSave(game,config,saveView()),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download=`疆界-第${game.turn}回合-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    $('saveStatus').textContent=`已导出第 ${game.turn} 回合存档，可在此导入后继续。`;
+  }catch(error){$('saveStatus').textContent=`导出失败：${error.message}`;toast('导出失败，请查看存档提示');}
+}
+function cancelImport(){
+  pendingImport=null;readingSave=false;$('importDialog').close();
+  if(importWasPaused!==null)game.paused=importWasPaused;importWasPaused=null;render();
+}
+function chooseSave(){
+  if(readingSave||pendingImport)return;
+  importWasPaused=game.paused;if(game.running)game.paused=true;render();
+  $('saveFile').value='';$('saveFile').click();
+}
+async function readSaveFile(file){
+  if(!file){cancelImport();return;}
+  readingSave=true;
+  try{
+    if(file.size>MAX_SAVE_BYTES)throw new Error('存档不能超过 64 MB');
+    const restored=parseSave(await file.text());pendingImport=restored;
+    const g=restored.game,living=g.stats().filter(s=>s.land).length;
+    $('importSummary').textContent=`第 ${g.turn} 回合 · ${g.w} × ${g.h} 地图 · ${living} 个存活国家 · ${g.humans} 人类控制。导入会替换当前对局；正在进行的对局导入后保持暂停，点击继续即可接着玩。`;
+    $('importDialog').showModal();
+  }catch(error){cancelImport();$('saveStatus').textContent=`导入失败：${error.message}。当前对局已保留。`;toast('导入失败，请查看存档提示');}
+  finally{readingSave=false;}
+}
+function confirmImport(){
+  if(!pendingImport)return;
+  const restored=pendingImport;pendingImport=null;importWasPaused=null;$('importDialog').close();
+  config=restored.config;const g=restored.game,v=restored.view;
+  if(g.running&&g.winner===null)g.paused=true;
+  setupGame(g);lastController=v.lastController??g.currentHuman??[...g.humanOwners][0]??null;
+  selected=v.selected??null;ratio=v.ratio??.5;spectating=v.spectating??g.automatic;mapView=v.mapView??'fit';outlineEnabled=v.outlineEnabled??false;chartMetric=v.chartMetric??'land';resultShown=v.resultShown??false;
+  if(v.country)$('diplomacyFrom').value=v.country;
+  document.querySelectorAll('[data-ratio]').forEach(b=>{const active=Number(b.dataset.ratio)===ratio;b.classList.toggle('active',active);b.setAttribute('aria-pressed',active);});
+  render();updateMapView();$('saveStatus').textContent=`已导入第 ${g.turn} 回合存档${g.running&&g.winner===null?'，当前已暂停，点击继续即可恢复。':'。'}`;
+}
 function start(){game.running=true;game.paused=false;game.addEvent(game.humans===0?(game.observerMode==='step'?'单步观战开始。点击「推进一回合」，结算后停下。':'自动对战开始。电脑将连续行动，可随时暂停。'):game.humans>1?'人类玩家依次行动；全部行动后，电脑各行动一次，再统一增兵。':'轮到你了。你行动一次，各电脑最多行动一次。');tone(370);render();}
 function togglePause(){if(!game.running)return;game.paused=!game.paused;render();}
 function toast(msg){$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2600);}
@@ -375,6 +418,11 @@ function checkResult(){
 }
 $('startBtn').onclick=start;$('pauseBtn').onclick=togglePause;$('resumeBtn').onclick=togglePause;
 $('restartBtn').onclick=()=>requestReset(()=>{});
+$('resetSaveBtn').onclick=()=>requestReset(()=>{});
+$('exportSaveBtn').onclick=exportSave;$('importSaveBtn').onclick=chooseSave;
+$('saveFile').onchange=e=>readSaveFile(e.target.files[0]);$('saveFile').addEventListener('cancel',cancelImport);
+$('cancelImport').onclick=cancelImport;$('confirmImport').onclick=confirmImport;
+$('importDialog').addEventListener('cancel',e=>{e.preventDefault();cancelImport();});
 $('waitBtn').onclick=waitTurn;
 $('moveCapitalBtn').onclick=moveCapital;
 $('buildCapitalBtn').onclick=buildCapital;
